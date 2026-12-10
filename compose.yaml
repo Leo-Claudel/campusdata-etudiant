@@ -1,8 +1,8 @@
 # CONTEXTE ÉTUDIANT : S3 | lancer depuis la racine du dépôt étudiant
 # À PRÉPARER / ADAPTER : Recharger .env avec DATABASE_URL vers db ; fournir le module init_db réalisé en S2.
-# CONTRÔLE ATTENDU : Initialiser SQL avant d’attendre API prête, puis tester dépôt, traitement par le worker et persistance.
+# CONTRÔLE ATTENDU : Initialiser SQL avant d’attendre API prête, puis tester dépôt, worker, flux Kafka et persistance.
 #
-# Pile S3 : quatre services (db, api, worker, web), distincte de campusdata-dev.
+# Pile S3 : sept services (db, api, worker, kafka, simulator, stream, web), distincte de campusdata-dev.
 # Lancer les commandes depuis la racine du dépôt étudiant.
 name: campusdata
 services:
@@ -14,6 +14,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       POSTGRES_DB: ${POSTGRES_DB:?required}
+    # Port interne 5432 : joignable par api et worker sous le nom db:5432.
+    # expose documente le port sans le publier sur le poste (pas de ports:).
+    expose:
+      - "5432"
     # Volume nommé : les fichiers PostgreSQL survivent au remplacement du conteneur.
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -35,6 +39,10 @@ services:
         APP_VERSION: ${APP_VERSION:-dev}
     environment:
       DATABASE_URL: ${DATABASE_URL:?required}
+    # Port interne 8000 (Uvicorn) : joignable par web sous le nom api:8000.
+    # Non publié sur le poste : le navigateur passe toujours par web:8080.
+    expose:
+      - "8000"
     # Attente initiale de PostgreSQL sain ; ne remplace pas la gestion des pannes.
     # Après S2, exécuter init_db avant d’attendre la readiness complète de l’API.
     depends_on:
@@ -49,6 +57,7 @@ services:
   # Worker d'ingestion : même image que l'API, autre processus. Il traite les
   # dépôts pending en boucle ; l'API ne fait que les enregistrer (réponse 202).
   # Le module app.worker est réalisé en S2 : ce service échoue tant qu'il manque.
+  # Aucun port : le worker ne reçoit aucune requête, il interroge db:5432.
   worker:
     image: campus-api:local
     command: ["python", "-m", "app.worker"]
@@ -61,10 +70,75 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+  # Broker Kafka : reçoit les mesures du simulateur et les garde jusqu'à leur lecture.
+  kafka:
+    image: apache/kafka:4.1.0
+    environment:
+      # Mode KRaft : un seul processus est à la fois broker et contrôleur (pas de ZooKeeper).
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      # Adresse donnée aux clients : le nom du service sur le réseau Compose.
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # Un seul broker : chaque donnée interne n'a qu'une copie.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Topic créé au premier usage, avec 3 partitions.
+      KAFKA_NUM_PARTITIONS: 3
+      # Messages conservés 24 h, même déjà lus : Kafka n'est pas une base de données.
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx256m"
+    # Port interne 9092 : joignable par simulator et stream sous le nom kafka:9092.
+    # Jamais publié sur le poste (pas de ports:).
+    expose:
+      - "9092"
+    # Volume nommé : messages non lus et positions de lecture survivent au conteneur.
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      # Le port répond : le broker accepte des connexions.
+      test: ["CMD-SHELL", "nc -z localhost 9092"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    restart: unless-stopped
+  # Simulateur de capteurs : même image que l'API, il publie une mesure par salle
+  # toutes les 10 s dans le topic campus.measurements. Aucun port.
+  simulator:
+    image: campus-api:local
+    command: ["python", "-m", "app.simulator"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SIMULATOR_INTERVAL_SECONDS: "10"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+  # Consommateur du flux : lit le topic et enregistre les mesures dans PostgreSQL.
+  # Le module app.stream est réalisé en S2 (tâche 5b). Aucun port.
+  stream:
+    image: campus-api:local
+    command: ["python", "-m", "app.stream"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?required}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
   web:
     image: campus-web:local
     build: ./web
     # Seul web est publié, sur la loopback du poste. DB et API restent internes.
+    # Format hôte:port_poste:port_conteneur -> http://127.0.0.1:8080 vers Nginx :8080.
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
@@ -74,3 +148,4 @@ services:
 # Ne pas utiliser down -v pendant la preuve de persistance : cela supprime pgdata.
 volumes:
   pgdata:
+  kafkadata:
