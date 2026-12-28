@@ -37,6 +37,7 @@ function cell(text) {
 }
 
 // Afficher la liste des jeux. textContent : un nom contenant <b> reste du texte.
+// Afficher la liste des jeux. textContent : un nom contenant <b> reste du texte.
 function renderDatasets(datasets) {
   const list = document.querySelector("#datasets");
   list.replaceChildren();
@@ -75,29 +76,185 @@ async function loadDatasets() {
 }
 
 // TODO tâche 7.5, étape 1 : demander confirmation, puis DELETE /api/datasets/{id}.
+// Supprimer un jeu après confirmation. Annuler n'envoie aucune requête.
 async function deleteDataset(dataset) {
-  message.textContent = `Suppression de « ${dataset.name} » : à écrire (tâche 7.5).`;
+  const ok = confirm(
+    `Supprimer « ${dataset.name} » et ses ${dataset.measurement_count} mesures ?`,
+  );
+  if (!ok) return;
+  try {
+    await request(`/api/datasets/${dataset.id}`, { method: "DELETE" }); // 204 : pas de corps
+    message.textContent = `Jeu « ${dataset.name} » supprimé.`;
+    if (currentDataset && currentDataset.id === dataset.id) {
+      followId++; // arrêter le suivi d'un dépôt de ce jeu
+      currentDataset = null;
+      document.querySelector("#dataset-detail").hidden = true;
+    }
+    await loadDatasets();
+  } catch (error) {
+    message.textContent = error.message;
+  }
 }
 
 function openDataset(dataset) {
   currentDataset = dataset;
   document.querySelector("#dataset-detail").hidden = false;
   document.querySelector("#detail-title").textContent = dataset.name;
+  document.querySelector("#report").replaceChildren();
   loadIngestions();
   loadStats();
 }
 
 // TODO tâche 7.5, étape 2 : afficher la liste des dépôts du jeu ouvert.
-async function loadIngestions() {}
+// Afficher les dépôts du jeu ouvert, avec un bouton « Rapport » et « Relancer ».
+async function loadIngestions() {
+  if (!currentDataset) return; // aucun jeu ouvert (ex. il vient d'être supprimé)
+  const body = document.querySelector("#ingestions");
+  body.replaceChildren();
+  let ingestions;
+  try {
+    ingestions = await request(`/api/datasets/${currentDataset.id}/ingestions`);
+  } catch (error) {
+    message.textContent = error.message;
+    return;
+  }
+  if (ingestions.length === 0) {
+    const row = document.createElement("tr");
+    const td = cell("Aucun dépôt pour ce jeu.");
+    td.colSpan = 6;
+    row.append(td);
+    body.append(row);
+    return;
+  }
+  for (const ingestion of ingestions) {
+    const row = document.createElement("tr");
+    row.append(
+      cell(ingestion.filename),
+      cell(ingestion.status), // le statut est écrit en toutes lettres, pas seulement en couleur
+      cell(ingestion.rows_accepted),
+      cell(ingestion.rows_rejected),
+      cell(ingestion.rows_duplicate),
+    );
+    const actions = document.createElement("td");
+    const report = document.createElement("button");
+    report.type = "button";
+    report.textContent = "Rapport";
+    report.addEventListener("click", () => showReport(ingestion));
+    actions.append(report);
+    if (ingestion.status === "failed") {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Relancer";
+      retry.addEventListener("click", () => retryIngestion(ingestion, retry));
+      actions.append(" ", retry);
+    }
+    row.append(actions);
+    body.append(row);
+  }
+}
 
 // TODO tâche 7.5, étape 3 : afficher le rapport de rejets d'un dépôt.
-function showReport(ingestion) {}
+// Rapport d'un dépôt : compteurs, message d'échec et lignes rejetées (20 au plus).
+function showReport(ingestion) {
+  const zone = document.querySelector("#report");
+  zone.replaceChildren();
+  const title = document.createElement("h4");
+  title.textContent = `Rapport : ${ingestion.filename} (${ingestion.status})`;
+  zone.append(title);
+  if (ingestion.error_message) {
+    const p = document.createElement("p");
+    p.textContent = `Fichier refusé : ${ingestion.error_message}`;
+    zone.append(p);
+  }
+  if (ingestion.errors.length === 0) {
+    const p = document.createElement("p");
+    p.textContent = "Aucune ligne rejetée.";
+    zone.append(p);
+    return;
+  }
+  const list = document.createElement("ul");
+  for (const error of ingestion.errors) {
+    const item = document.createElement("li");
+    item.textContent = `Ligne ${error.line} : ${error.reason}`;
+    list.append(item);
+  }
+  zone.append(list);
+  if (ingestion.rows_rejected > ingestion.errors.length) {
+    const more = document.createElement("p");
+    more.textContent = `… et ${ingestion.rows_rejected - ingestion.errors.length} autres lignes rejetées.`;
+    zone.append(more);
+  }
+}
 
 // TODO tâche 7.5, étape 4 : relancer un dépôt failed.
-async function retryIngestion(ingestion, button) {}
+// Relancer un dépôt failed : il repasse à pending, puis on suit son traitement.
+async function retryIngestion(ingestion, button) {
+  button.disabled = true;
+  try {
+    await request(`/api/ingestions/${ingestion.id}/retry`, { method: "POST" });
+    message.textContent = `Dépôt « ${ingestion.filename} » relancé.`;
+    await loadIngestions();
+    await followIngestion(ingestion.id);
+    await loadIngestions();
+  } catch (error) {
+    message.textContent = error.message; // ex. 409 si le dépôt n'est plus failed
+    button.disabled = false;
+  }
+}
 
 // TODO tâche 7.5, étape 5 : afficher le tableau des indicateurs.
-async function loadStats() {}
+// Convertir la valeur d'un champ datetime-local (heure locale) en date ISO avec fuseau.
+function toIso(value) {
+  return value ? new Date(value).toISOString() : null;
+}
+
+// Tableau des indicateurs, avec les filtres salle et période.
+async function loadStats() {
+  if (!currentDataset) return;
+  const body = document.querySelector("#stats");
+  body.replaceChildren();
+  const params = new URLSearchParams();
+  const room = document.querySelector("#room").value.trim();
+  const from = toIso(document.querySelector("#from").value);
+  const to = toIso(document.querySelector("#to").value);
+  if (room) params.set("room", room);
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  let stats;
+  try {
+    stats = await request(`/api/datasets/${currentDataset.id}/stats?${params}`);
+  } catch (error) {
+    message.textContent = error.message; // ex. 422 si la période est inversée
+    return;
+  }
+  if (stats.rooms.length === 0) {
+    const row = document.createElement("tr");
+    const td = cell("Aucune mesure ne correspond à ce filtre.");
+    td.colSpan = 8;
+    row.append(td);
+    body.append(row);
+    return;
+  }
+  for (const r of stats.rooms) {
+    const row = document.createElement("tr");
+    row.append(
+      cell(r.room),
+      cell(r.measurements),
+      cell(r.co2_avg),
+      cell(r.co2_min),
+      cell(r.co2_max),
+      cell(r.temperature_avg),
+      cell(r.humidity_avg),
+      cell(new Date(r.last_measured_at).toLocaleString("fr-FR")),
+    );
+    body.append(row);
+  }
+}
+
+document.querySelector("#stats-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadStats();
+});
 
 document.querySelector("#dataset-form").addEventListener("submit", async (event) => {
   event.preventDefault(); // ne pas recharger la page

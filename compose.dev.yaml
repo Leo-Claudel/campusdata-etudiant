@@ -13,7 +13,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?required}
     # L’API tourne sur le poste : accès DB par 127.0.0.1:5432, pas par db.
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       # Volume de développement distinct de pgdata dans la pile S3.
       # Les données ne sont pas transférées automatiquement entre ces volumes.

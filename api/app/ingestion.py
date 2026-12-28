@@ -2,7 +2,7 @@
 import csv
 import io
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 
 EXPECTED_HEADER = ["room", "measured_at", "co2_ppm", "temperature_c", "humidity_pct"]
 MAX_ROWS = 10_000
@@ -44,7 +44,7 @@ def check_line(values: list[str], now: datetime) -> dict:
     # TODO règle 4 : refuser une date à plus de 5 minutes dans le futur
     #                -> raise ValueError("measured_at in the future")
     if when > now + timedelta(minutes=5):
-        raise ValueError("measured_at in the fucture")
+        raise ValueError("measured_at in the future")
     # TODO règle 5 : co2 = entier (int) entre 250 et 10 000 -> "Invalid co2_ppm"
     try:
         co2_ppm = int(co2)
