@@ -102,6 +102,43 @@ Le kit ne contient volontairement pas `models.py`, `schemas.py`, `services.py`,
 Les commandes d’initialisation des séances suivantes ne fonctionneront qu’après
 leur réalisation. Ne pas masquer leur absence avec un script vide qui retourne 0.
 
+## Lancer l'application avec Docker Compose (S3)
+
+Cette procédure s'applique après la réalisation de l'API métier, du worker et
+du module `app.init_db` en S2. Prérequis : Docker Desktop est démarré et les
+variables de `.env` sont configurées. Pour une première utilisation, copiez
+`.env.example` vers `.env`, puis renseignez les valeurs locales. Dans
+`DATABASE_URL`, l'hôte doit être `db`, le port `5432`, et les identifiants
+doivent correspondre à ceux de PostgreSQL. Ne publiez pas `.env`.
+
+Depuis PowerShell, à la racine du dépôt étudiant :
+
+```powershell
+Copy-Item .env.example .env # première utilisation seulement
+notepad .env
+docker compose build
+docker compose up -d db
+docker compose ps
+```
+
+Attendez que `db` soit `healthy`, puis initialisez le schéma et démarrez tous
+les services :
+
+```powershell
+docker compose run --rm api python -m app.init_db
+docker compose up -d
+docker compose ps
+```
+
+Ouvrez l'application sur <http://127.0.0.1:8080>. Pour consulter les logs,
+utilisez `docker compose logs -f` ; `Ctrl+C` arrête l'affichage des logs, pas
+les conteneurs. Après une modification de l'interface, reconstruisez le
+service Web avec `docker compose up -d --build web`.
+
+Arrêtez la pile avec `docker compose down`. Cette commande conserve les
+volumes de données. N'utilisez pas `docker compose down -v` si vous souhaitez
+garder les données PostgreSQL et Kafka.
+
 ## Commenter sans rendre le code illisible
 
 Placer le commentaire près de la décision qu’il explique. Préférer une phrase
@@ -140,3 +177,5 @@ compléter. Une observation laissée « à renseigner » n’est pas une validat
 Lorsque vous rédigez vos propres procédures, commentez aussi terminal, dossier,
 variables attendues et effet des commandes : votre README doit rester utilisable
 par une personne qui vient d’ouvrir son terminal.
+
+
